@@ -9,6 +9,7 @@ let assetBase = '/tinyasr/';
 let wasmBase = '/tinyasr/';
 let threaded = false;
 let runtime = null;
+let activeStream = null;
 let loadedLanguage = null;
 
 function normalizeBase(url) {
@@ -165,7 +166,10 @@ self.onmessage = async (event) => {
         );
         return;
       }
-      mod._activeStream = await mod.createStream({
+      if (activeStream && typeof activeStream.close === 'function') {
+        await activeStream.close();
+      }
+      activeStream = await mod.createStream({
         language: msg.language,
         packBytes: msg.packBytes,
         vadBytes: msg.vadBytes,
@@ -184,11 +188,11 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'stream_chunk') {
-      if (!mod._activeStream) {
+      if (!activeStream) {
         postError(requestId, 'STREAM_NOT_STARTED', 'TinyASR stream has not been started.');
         return;
       }
-      const events = await mod._activeStream.push(msg.pcm);
+      const events = await activeStream.push(msg.pcm);
       for (const ev of events || []) {
         self.postMessage(ev);
       }
@@ -196,16 +200,16 @@ self.onmessage = async (event) => {
     }
 
     if (type === 'stream_stop') {
-      if (mod._activeStream && typeof mod._activeStream.finish === 'function') {
-        const events = await mod._activeStream.finish();
+      if (activeStream && typeof activeStream.finish === 'function') {
+        const events = await activeStream.finish();
         for (const ev of events || []) {
           self.postMessage(ev);
         }
-        if (typeof mod._activeStream.close === 'function') {
-          await mod._activeStream.close();
+        if (typeof activeStream.close === 'function') {
+          await activeStream.close();
         }
       }
-      mod._activeStream = null;
+      activeStream = null;
       self.postMessage({ type: 'done', requestId });
       return;
     }

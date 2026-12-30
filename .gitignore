@@ -27,6 +27,7 @@ models/
 .env.*
 !.env.example
 .firebaserc
+.firebase/
 firebase-debug.log
 
 # IDE / OS
