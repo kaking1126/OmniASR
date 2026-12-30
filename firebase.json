@@ -36,6 +36,15 @@
         ]
       },
       {
+        "source": "/tinyasr/*.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache"
+          }
+        ]
+      },
+      {
         "source": "/tinyasr/*.wasm",
         "headers": [
           {

@@ -130,7 +130,7 @@ function packInfoForLanguage(lang) {
 export function createTinyAsrWasmClient({
   assetBase = getDefaultAssetBase(),
   wasmBase = getDefaultWasmBase(),
-  workerFactory = () => new globalThis.Worker('/tinyasr/worker.js', { type: 'module' }),
+  workerFactory = () => new globalThis.Worker('/tinyasr/worker.js?v=2', { type: 'module' }),
   fetchImpl = (...args) => globalThis.fetch(...args),
   cacheApi = null,
   languageRegistry = defaultLanguageRegistry,
