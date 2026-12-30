@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CloseIcon, AlertIcon, CheckIcon } from './Icons.jsx';
 import { isValidWorkerUrl } from '../engines/remoteWorker.js';
-import { TINYASR_PACKS, TINYLID_PACK } from '../engines/tinyasrWasm.js';
+import { TINYASR_PACKS, TINYLID_PACK, TINYASR_VAD_PACK } from '../engines/tinyasrWasm.js';
 
 export const LOCAL_WORKER_URL = 'http://localhost:8000';
 
@@ -205,6 +205,11 @@ export default function ServerSettingsDrawer({
                   <span>LID</span>
                   <code>{TINYLID_PACK.file}</code>
                   <span>~{TINYLID_PACK.mb} MB</span>
+                </li>
+                <li>
+                  <span>VAD</span>
+                  <code>{TINYASR_VAD_PACK.file}</code>
+                  <span>~{TINYASR_VAD_PACK.mb} MB</span>
                 </li>
               </ul>
             </div>

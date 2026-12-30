@@ -23,7 +23,7 @@ DEFAULT_LANGUAGES = ["auto", "zh", "yue", "en"]
 TINYASR_PACK_MAP: dict[str, str] = {
     "zh": "zh.tzf.gz",
     "yue": "yue.tzf.gz",
-    "en": "en-es-it-pt.tzf.gz",
+    "en": "en-ru-uk.tzf.gz",
 }
 WIN32_UNAVAILABLE_REASON = (
     "tinyasr PyPI wheels are only published for Linux x86-64 / macOS arm64; "

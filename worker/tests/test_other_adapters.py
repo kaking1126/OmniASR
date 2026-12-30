@@ -135,7 +135,7 @@ def test_tinyasr_python_reports_unavailable_on_win32_without_wheel(monkeypatch):
     )
     assert adapter.resolve_pack_path("zh").name == "zh.tzf.gz"
     assert adapter.resolve_pack_path("yue").name == "yue.tzf.gz"
-    assert adapter.resolve_pack_path("en").name == "en-es-it-pt.tzf.gz"
+    assert adapter.resolve_pack_path("en").name == "en-ru-uk.tzf.gz"
 
 
 @pytest.mark.asyncio

@@ -32,7 +32,7 @@ npm --prefix frontend test -- --run
 npm --prefix frontend run build
 ```
 
-TinyASR WASM packs are configured via `VITE_TINYASR_ASSET_BASE` (default `/tinyasr/`). For online demos, point it to a CORS-enabled CDN such as `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main`. See [frontend/public/tinyasr/README.md](frontend/public/tinyasr/README.md) for staging the Apache-2.0 `.wasm` loader and `.tzf.gz` packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-es-it-pt.tzf.gz`, `tinylid.bin.gz`).
+TinyASR WASM model packs are configured via `VITE_TINYASR_ASSET_BASE` (default `/tinyasr/` for offline bundles), while `tinyasr.js` + `tinyasr.wasm` stay locally hosted via `VITE_TINYASR_WASM_BASE` (default `/tinyasr/`). For online demos, point `VITE_TINYASR_ASSET_BASE` to `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models`. See [frontend/public/tinyasr/README.md](frontend/public/tinyasr/README.md) for the exact packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-ru-uk.tzf.gz`, `tinylid.bin.gz`, `silero_vad.onnx.gz`).
 
 ### Local Worker (Windows / Linux)
 
@@ -64,15 +64,21 @@ worker/.venv/bin/pytest worker/tests -v       # Linux / macOS
 Deploy steps (no billing card required):
 
 1. Copy `.firebaserc.example` to `.firebaserc` and replace `your-firebase-project-id`.
-2. Build the frontend: `npm --prefix frontend run build`.
+2. Build the frontend for online CDN packs (keeps `tinyasr.wasm` local at `/tinyasr/`):
+   ```powershell
+   $env:VITE_TINYASR_ASSET_BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+   npm --prefix frontend run build
+   ```
 3. Deploy: `firebase deploy --only hosting`.
 
 ## Colab GPU Demo
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kaking1126/OmniASR/blob/main/notebooks/colab_asr_worker.ipynb)
+
 Use [notebooks/colab_asr_worker.ipynb](notebooks/colab_asr_worker.ipynb) to run heavy GPU engines (`FunASR SenseVoiceSmall`, `Paraformer` native streaming, `Faster-Whisper large-v3-turbo`) on Colab credits:
 
-1. Open `notebooks/colab_asr_worker.ipynb` in Google Colab and select a GPU runtime (`T4` or better).
-2. Set `REPO_URL` (or upload the repo to `/content/OmniASR`) and toggle `INSTALL_FUNASR`, `INSTALL_WHISPER`, `INSTALL_TINYASR`, `INSTALL_OPENCC`.
+1. Click **Open In Colab** above (or open `notebooks/colab_asr_worker.ipynb` in Google Colab) and select a GPU runtime (`T4` or better).
+2. `REPO_URL` defaults to `https://github.com/kaking1126/OmniASR.git` (`main`). Toggle `INSTALL_FUNASR`, `INSTALL_WHISPER`, `INSTALL_TINYASR`, `INSTALL_OPENCC`.
 3. Keep `WHISPER_MODEL_SIZE = "large-v3-turbo"` (or `large-v3`) if you need native Cantonese (`yue`).
 4. Run Cells 1–5. Cell 5 installs `cloudflared`, opens a Quick Tunnel, and prints the `https://*.trycloudflare.com` URL and optional `WORKER_API_TOKEN`.
 5. In the OmniASR web UI, open **Server Settings**, paste the URL and token (stored in `sessionStorage` only), and click **Test & Connect**.
@@ -122,7 +128,7 @@ python scripts/download_models.py \
   --dry-run
 ```
 
-Run without `--dry-run` (after installing the optional requirements matching the engines you selected) to download `iic/SenseVoiceSmall`, `fsmn-vad`, `paraformer-zh-streaming`, Faster-Whisper `large-v3-turbo`, TinyASR packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-es-it-pt.tzf.gz`, `tinylid.bin.gz`), and stage/document the Apache-2.0 TinyASR WASM files. Copy any staged `tinyasr.js` / `tinyasr.wasm` / packs into `frontend/public/tinyasr/` if serving TinyASR WASM offline.
+Run without `--dry-run` (after installing the optional requirements matching the engines you selected) to download `iic/SenseVoiceSmall`, `fsmn-vad`, `paraformer-zh-streaming`, Faster-Whisper `large-v3-turbo`, TinyASR packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-ru-uk.tzf.gz`, `tinylid.bin.gz`, `silero_vad.onnx.gz`), and `tinyasr.wasm`. Copy the downloaded packs into `frontend/public/tinyasr/` if serving TinyASR WASM offline.
 
 ### 2. Build & Transfer Docker Image
 

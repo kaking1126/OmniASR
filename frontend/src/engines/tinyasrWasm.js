@@ -5,12 +5,13 @@ import {
 } from '../config/languages.js';
 
 export const TINYASR_PACKS = {
-  zh: { file: 'zh.tzf.gz', mb: 36 },
-  yue: { file: 'yue.tzf.gz', mb: 37.9 },
-  en: { file: 'en-es-it-pt.tzf.gz', mb: 38 },
+  zh: { file: 'zh.tzf.gz', mb: 37.2 },
+  yue: { file: 'yue.tzf.gz', mb: 39.7 },
+  en: { file: 'en-ru-uk.tzf.gz', mb: 33.4 },
 };
 
-export const TINYLID_PACK = { file: 'tinylid.bin.gz', mb: 4 };
+export const TINYLID_PACK = { file: 'tinylid.bin.gz', mb: 3.9 };
+export const TINYASR_VAD_PACK = { file: 'silero_vad.onnx.gz', mb: 1.9 };
 export const MAX_BROWSER_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_BROWSER_DURATION_SEC = 600;
 const LID_BUFFER_SAMPLES = 16000 * 2; // ~2 seconds at 16 kHz
@@ -29,6 +30,14 @@ export function getDefaultAssetBase() {
   const configured =
     typeof import.meta !== 'undefined' && import.meta.env
       ? import.meta.env.VITE_TINYASR_ASSET_BASE
+      : '';
+  return normalizeAssetBase(configured || '/tinyasr/');
+}
+
+export function getDefaultWasmBase() {
+  const configured =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? import.meta.env.VITE_TINYASR_WASM_BASE
       : '';
   return normalizeAssetBase(configured || '/tinyasr/');
 }
@@ -114,11 +123,13 @@ function int16ToFloat32(pcmBuffer) {
 
 function packInfoForLanguage(lang) {
   if (lang === 'auto') return TINYLID_PACK;
+  if (lang === 'vad') return TINYASR_VAD_PACK;
   return TINYASR_PACKS[lang] || null;
 }
 
 export function createTinyAsrWasmClient({
   assetBase = getDefaultAssetBase(),
+  wasmBase = getDefaultWasmBase(),
   workerFactory = () => new globalThis.Worker('/tinyasr/worker.js', { type: 'module' }),
   fetchImpl = (...args) => globalThis.fetch(...args),
   cacheApi = null,
@@ -126,6 +137,7 @@ export function createTinyAsrWasmClient({
   decodeAudio = defaultDecodeAudio,
 } = {}) {
   const normalizedBase = normalizeAssetBase(assetBase);
+  const normalizedWasmBase = normalizeAssetBase(wasmBase);
   let workerInstance = null;
   let workerReadyPromise = null;
   let nextReqId = 1;
@@ -202,7 +214,7 @@ export function createTinyAsrWasmClient({
         { errorCode: 'UNSUPPORTED_LANGUAGE' }
       );
     }
-    if (lang !== 'auto' && !isLanguageSupportedAndEnabled(lang)) {
+    if (lang !== 'auto' && lang !== 'vad' && !isLanguageSupportedAndEnabled(lang)) {
       throw new TinyAsrError(
         `Language "${lang}" is not enabled in this OmniASR configuration.`,
         { errorCode: 'UNSUPPORTED_LANGUAGE' }
@@ -352,6 +364,7 @@ export function createTinyAsrWasmClient({
     workerReadyPromise = requestWorker({
       type: 'init',
       assetBase: normalizedBase,
+      wasmBase: normalizedWasmBase,
       threaded: isCrossOriginIsolated(),
     });
     return workerReadyPromise;
@@ -443,6 +456,10 @@ export function createTinyAsrWasmClient({
       ? await readCachedPack(targetLanguage)
       : await ensurePack(targetLanguage, onProgress);
 
+    const vadBytes = (await checkPackCached('vad'))
+      ? await readCachedPack('vad')
+      : await ensurePack('vad', onProgress);
+
     await ensureWorkerReady();
     const startMs = Date.now();
     const resp = await requestWorker({
@@ -450,6 +467,7 @@ export function createTinyAsrWasmClient({
       samples: decoded.samples,
       language: targetLanguage,
       packBytes,
+      vadBytes,
       sampleRate: 16000,
       itn,
     });
@@ -501,12 +519,17 @@ export function createTinyAsrWasmClient({
         return prompt;
       }
 
+      const vadBytes = (await checkPackCached('vad'))
+        ? await readCachedPack('vad')
+        : await ensurePack('vad');
+
       await ensureWorkerReady();
       workerInstance.addEventListener('message', streamListener);
       const readyMsg = await requestWorker({
         type: 'stream_start',
         language: targetLang,
         packBytes,
+        vadBytes,
         sampleRate: 16000,
         itn,
       });

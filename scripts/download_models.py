@@ -14,17 +14,18 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-TINYASR_DEFAULT_BASE_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main"
-TINYASR_WASM_DEFAULT_BASE_URL = "https://dkaraush.github.io/tinyasr/web"
+TINYASR_DEFAULT_BASE_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+TINYASR_WASM_DEFAULT_BASE_URL = "https://raw.githubusercontent.com/dkaraush/tinyasr/main/web"
 TINYASR_GITHUB_REPO = "https://github.com/dkaraush/tinyasr"
 
 TINYASR_LANGUAGE_PACKS: dict[str, str] = {
     "zh": "zh.tzf.gz",
     "yue": "yue.tzf.gz",
-    "en": "en-es-it-pt.tzf.gz",
+    "en": "en-ru-uk.tzf.gz",
 }
 TINYLID_PACK = "tinylid.bin.gz"
-TINYASR_WASM_FILES = ("tinyasr.js", "tinyasr.wasm")
+TINYASR_VAD_PACK = "silero_vad.onnx.gz"
+TINYASR_WASM_FILES = ("tinyasr.wasm",)
 
 FUNASR_MODELS: dict[str, tuple[str, str, str]] = {
     "sensevoice": (
@@ -167,6 +168,16 @@ def build_download_plan(
                     source=f"{base_url}/{TINYLID_PACK}",
                     dest_rel=f"tinyasr/{TINYLID_PACK}",
                     description="TinyASR Whisper-tiny 4-bit language ID encoder (auto mode)",
+                )
+            )
+            plan.append(
+                ArtifactPlan(
+                    kind="http",
+                    engine=eng,
+                    artifact_id=TINYASR_VAD_PACK,
+                    source=f"{base_url}/{TINYASR_VAD_PACK}",
+                    dest_rel=f"tinyasr/{TINYASR_VAD_PACK}",
+                    description="Silero VAD ONNX model required by tinyasr_load()",
                 )
             )
         else:

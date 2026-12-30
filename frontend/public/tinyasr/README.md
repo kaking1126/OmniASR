@@ -2,36 +2,34 @@
 
 OmniASR uses **TinyASR** (`dkaraush/tinyasr`, Apache-2.0 License) for optional always-on, zero-cost in-browser speech recognition.
 
-> **Important:** The compiled `.wasm` binary and quantized `.tzf.gz` / `.bin.gz` model packs are **not committed** to this repository (packs total ~116 MB). The browser worker never produces fake transcripts when these assets are missing; it reports a clear `WASM_ASSETS_MISSING` error instead.
+> **Staged runtime vs. model packs:** This directory ships `worker.js`, the OmniASR C-API ES module bridge `tinyasr.js`, and the compiled Apache-2.0 `tinyasr.wasm` (~886 KB from `dkaraush/tinyasr/web/tinyasr.wasm`). The quantized `.tzf.gz` / `.bin.gz` / `.onnx.gz` model packs (~116 MB total) are **not committed** to this repository; they are streamed on demand from `VITE_TINYASR_ASSET_BASE` and cached in the browser Cache API.
 
-## Model Packs & Approximate Sizes
+## Model Packs & Exact Sizes
 
-| Language Code | Filename | Approx. Size | Notes |
+| Language / Role | Filename | Approx. Size | Notes |
 | --- | --- | --- | --- |
-| `zh` | `zh.tzf.gz` | ~36 MB | Putonghua (Mandarin) INT4 Zipformer |
-| `yue` | `yue.tzf.gz` | ~37.9 MB | Cantonese INT4 Zipformer |
-| `en` | `en-es-it-pt.tzf.gz` | ~38 MB | Multi-language pack containing English |
-| `auto` (LID) | `tinylid.bin.gz` | ~4 MB | Whisper-tiny 4-bit language ID encoder |
+| `zh` | `zh.tzf.gz` | ~37.2 MB | Putonghua (Mandarin) INT4 Zipformer (`zh-Hans` / `zh-Hant`) |
+| `yue` | `yue.tzf.gz` | ~39.7 MB | Cantonese INT4 Zipformer |
+| `en` | `en-ru-uk.tzf.gz` | ~33.4 MB | Multi-language pack containing English (`en`, `ru`, `uk`) |
+| `auto` (LID) | `tinylid.bin.gz` | ~3.9 MB | Whisper-tiny 4-bit language ID encoder |
+| `vad` (required) | `silero_vad.onnx.gz` | ~1.9 MB | Silero VAD required by `tinyasr_load()` |
 
 ## Configuration
 
-Set `VITE_TINYASR_ASSET_BASE` at build time (see `frontend/.env.example`):
+- **`VITE_TINYASR_WASM_BASE`** (default `/tinyasr/`): serves `tinyasr.js` and `tinyasr.wasm`.
+- **`VITE_TINYASR_ASSET_BASE`** (default `/tinyasr/` for offline bundles):
+  - **Online Demo CDN:**
+    ```env
+    VITE_TINYASR_ASSET_BASE=https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models
+    ```
+    Verified `200 OK` with `Access-Control-Allow-Origin: *` (`COOP: same-origin` / `COEP: credentialless` compatible).
 
-- **Default (Offline / Self-Hosted):** `/tinyasr/`
-  Stage the files below into `frontend/public/tinyasr/` (or serve them at `/tinyasr/` in your offline bundle).
-- **Online Demo CDN:**
-  ```env
-  VITE_TINYASR_ASSET_BASE=https://huggingface.co/TelegramMessenger/TinyASR/resolve/main
-  ```
-  Ensure the CDN host sends permissive CORS headers (`Access-Control-Allow-Origin: *`) and `Cross-Origin-Resource-Policy: cross-origin` so pages running under `COOP: same-origin` / `COEP: credentialless` can load assets.
-
-## Sourcing Apache-2.0 Web Assets
+## Updating Apache-2.0 Web Assets
 
 1. Upstream project: `https://github.com/dkaraush/tinyasr` (Apache-2.0)
-2. Download or build the WebAssembly loader (`tinyasr.js` + `tinyasr.wasm`) from the upstream `web/` package (or build with `cargo` / `wasm-pack`).
-3. Download the needed `.tzf.gz` and `tinylid.bin.gz` packs using `scripts/download_models.py --engines tinyasr --languages zh,yue,en --include-tinyasr-wasm --output ./models` (or manually from the upstream Hugging Face / GitHub releases).
-4. Copy `tinyasr.js`, `tinyasr.wasm`, and the `.tzf.gz` / `tinylid.bin.gz` files into `frontend/public/tinyasr/` before building for offline deployment.
+2. `tinyasr.wasm` is fetched from `https://raw.githubusercontent.com/dkaraush/tinyasr/main/web/tinyasr.wasm` (single-threaded SIMD128 build; `tinyasr.js` in this directory wraps its exported C API directly).
+3. Download offline model packs using `scripts/download_models.py --engines tinyasr --languages zh,yue,en --include-tinyasr-wasm --output ./models` and copy `*.tzf.gz`, `tinylid.bin.gz`, and `silero_vad.onnx.gz` into `frontend/public/tinyasr/` (or your offline volume) before building.
 
-## Multi-Threading Note
+## Threading Note
 
-When the page is cross-origin isolated (`COOP: same-origin` + `COEP: credentialless`, configured in `firebase.json`, Vite preview, and the offline Caddyfile), the worker enables multi-threaded `SharedArrayBuffer` execution. If isolation is unavailable, it automatically degrades to single-threaded WASM SIMD128.
+OmniASR currently stages the universal single-threaded SIMD128 `tinyasr.wasm` build wrapped by `tinyasr.js` (so it runs identically with or without `SharedArrayBuffer`). Cross-origin isolation headers (`COOP: same-origin` + `COEP: credentialless`) remain configured in `firebase.json`, Vite preview, and the offline Caddyfile for future threaded (`tinyasr-mt.wasm`) upgrades.

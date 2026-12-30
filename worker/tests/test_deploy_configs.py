@@ -137,8 +137,9 @@ def test_download_models_dry_run_lists_required_artifacts(tmp_path: Path) -> Non
         "large-v3-turbo",
         "zh.tzf.gz",
         "yue.tzf.gz",
-        "en-es-it-pt.tzf.gz",
+        "en-ru-uk.tzf.gz",
         "tinylid.bin.gz",
+        "silero_vad.onnx.gz",
         "wasm",
     ):
         assert artifact.lower() in output.lower(), f"Expected artifact missing from dry-run: {artifact}"

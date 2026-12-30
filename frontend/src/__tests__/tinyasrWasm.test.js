@@ -3,6 +3,7 @@ import {
   createTinyAsrWasmClient,
   TINYASR_PACKS,
   TINYLID_PACK,
+  TINYASR_VAD_PACK,
   MAX_BROWSER_FILE_BYTES,
 } from '../engines/tinyasrWasm.js';
 
@@ -71,8 +72,9 @@ describe('tinyasrWasm client', () => {
   it('exposes exact pack filenames and 25 MB browser limit', () => {
     expect(TINYASR_PACKS.zh.file).toBe('zh.tzf.gz');
     expect(TINYASR_PACKS.yue.file).toBe('yue.tzf.gz');
-    expect(TINYASR_PACKS.en.file).toBe('en-es-it-pt.tzf.gz');
+    expect(TINYASR_PACKS.en.file).toBe('en-ru-uk.tzf.gz');
     expect(TINYLID_PACK.file).toBe('tinylid.bin.gz');
+    expect(TINYASR_VAD_PACK.file).toBe('silero_vad.onnx.gz');
     expect(MAX_BROWSER_FILE_BYTES).toBe(25 * 1024 * 1024);
   });
 
@@ -194,7 +196,7 @@ describe('tinyasrWasm client', () => {
   });
 
   it('rejects missing WASM assets clearly without returning fake transcripts', async () => {
-    const cache = makeFakeCache(['/tinyasr/zh.tzf.gz']);
+    const cache = makeFakeCache(['/tinyasr/zh.tzf.gz', '/tinyasr/silero_vad.onnx.gz']);
     const worker = makeFakeWorker((msg, emit) => {
       if (msg.type === 'init') emit({ type: 'ready', requestId: msg.requestId, threaded: false });
       if (msg.type === 'transcribe') {

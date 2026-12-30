@@ -6,6 +6,7 @@
  */
 
 let assetBase = '/tinyasr/';
+let wasmBase = '/tinyasr/';
 let threaded = false;
 let runtime = null;
 let loadedLanguage = null;
@@ -27,8 +28,8 @@ function postError(requestId, errorCode, message) {
 async function ensureRuntime(requestId) {
   if (runtime) return runtime;
 
-  const loaderUrl = `${assetBase}tinyasr.js`;
-  const wasmUrl = `${assetBase}tinyasr.wasm`;
+  const loaderUrl = `${wasmBase}tinyasr.js`;
+  const wasmUrl = `${wasmBase}tinyasr.wasm`;
 
   let wasmCheck;
   try {
@@ -77,6 +78,7 @@ self.onmessage = async (event) => {
   try {
     if (type === 'init') {
       assetBase = normalizeBase(msg.assetBase);
+      wasmBase = normalizeBase(msg.wasmBase || '/tinyasr/');
       threaded = Boolean(msg.threaded && self.crossOriginIsolated);
       self.postMessage({
         type: 'ready',
@@ -84,6 +86,7 @@ self.onmessage = async (event) => {
         threaded,
         crossOriginIsolated: Boolean(self.crossOriginIsolated),
         assetBase,
+        wasmBase,
       });
       return;
     }
@@ -102,6 +105,7 @@ self.onmessage = async (event) => {
       }
       const detected = await mod.detectLanguage(msg.samples, {
         lidBytes: msg.lidBytes,
+        candidates: msg.candidates || 'zh,yue,en',
         sampleRate: msg.sampleRate || 16000,
       });
       self.postMessage({
@@ -114,7 +118,11 @@ self.onmessage = async (event) => {
 
     if (type === 'load_pack') {
       if (typeof mod.loadModel === 'function') {
-        await mod.loadModel(msg.packBytes, { language: msg.language, threaded });
+        await mod.loadModel(msg.packBytes, {
+          language: msg.language,
+          vadBytes: msg.vadBytes,
+          threaded,
+        });
       }
       loadedLanguage = msg.language;
       self.postMessage({ type: 'pack_loaded', requestId, language: loadedLanguage });
@@ -133,6 +141,7 @@ self.onmessage = async (event) => {
       const result = await mod.transcribe(msg.samples, {
         language: msg.language,
         packBytes: msg.packBytes,
+        vadBytes: msg.vadBytes,
         sampleRate: msg.sampleRate || 16000,
         itn: msg.itn !== false,
       });
@@ -159,6 +168,7 @@ self.onmessage = async (event) => {
       mod._activeStream = await mod.createStream({
         language: msg.language,
         packBytes: msg.packBytes,
+        vadBytes: msg.vadBytes,
         sampleRate: msg.sampleRate || 16000,
         itn: msg.itn !== false,
       });
