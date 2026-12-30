@@ -1,0 +1,649 @@
+import {
+  defaultLanguageRegistry,
+  getEnabledLanguages,
+  findLanguageEntry,
+} from '../config/languages.js';
+
+export const TINYASR_PACKS = {
+  zh: { file: 'zh.tzf.gz', mb: 36 },
+  yue: { file: 'yue.tzf.gz', mb: 37.9 },
+  en: { file: 'en-es-it-pt.tzf.gz', mb: 38 },
+};
+
+export const TINYLID_PACK = { file: 'tinylid.bin.gz', mb: 4 };
+export const MAX_BROWSER_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_BROWSER_DURATION_SEC = 600;
+const LID_BUFFER_SAMPLES = 16000 * 2; // ~2 seconds at 16 kHz
+const CACHE_NAME = 'omniasr-tinyasr-v1';
+
+export class TinyAsrError extends Error {
+  constructor(message, { errorCode = 'TINYASR_ERROR', details = null } = {}) {
+    super(message);
+    this.name = 'TinyAsrError';
+    this.errorCode = errorCode;
+    this.details = details;
+  }
+}
+
+export function getDefaultAssetBase() {
+  const configured =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? import.meta.env.VITE_TINYASR_ASSET_BASE
+      : '';
+  return normalizeAssetBase(configured || '/tinyasr/');
+}
+
+function normalizeAssetBase(base) {
+  const trimmed = String(base || '/tinyasr/').trim();
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
+
+export function isCrossOriginIsolated() {
+  return typeof globalThis !== 'undefined' && Boolean(globalThis.crossOriginIsolated);
+}
+
+async function openDefaultCache() {
+  if (typeof globalThis === 'undefined' || !globalThis.caches) {
+    return null;
+  }
+  try {
+    return await globalThis.caches.open(CACHE_NAME);
+  } catch {
+    return null;
+  }
+}
+
+function resampleLinear(samples, fromRate, toRate) {
+  if (fromRate === toRate) return samples;
+  const ratio = fromRate / toRate;
+  const outLen = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = samples[idx] ?? 0;
+    const s1 = samples[idx + 1] ?? s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+async function defaultDecodeAudio(file) {
+  const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+  if (!AudioCtx) {
+    throw new TinyAsrError('Web Audio API is unavailable in this browser.', {
+      errorCode: 'AUDIO_DECODE_UNSUPPORTED',
+    });
+  }
+  const arrayBuffer = await file.arrayBuffer();
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    if (decoded.duration > MAX_BROWSER_DURATION_SEC) {
+      throw new TinyAsrError(
+        `Audio is longer than ${MAX_BROWSER_DURATION_SEC / 60} minutes. Connect a remote worker for longer files.`,
+        { errorCode: 'FILE_TOO_LARGE' }
+      );
+    }
+    const mono = new Float32Array(decoded.length);
+    for (let ch = 0; ch < decoded.numberOfChannels; ch += 1) {
+      const channelData = decoded.getChannelData(ch);
+      for (let i = 0; i < decoded.length; i += 1) {
+        mono[i] += channelData[i] / decoded.numberOfChannels;
+      }
+    }
+    const samples = resampleLinear(mono, decoded.sampleRate, 16000);
+    return { samples, durationSec: decoded.duration };
+  } finally {
+    if (typeof ctx.close === 'function') {
+      await ctx.close().catch(() => {});
+    }
+  }
+}
+
+function int16ToFloat32(pcmBuffer) {
+  const view =
+    pcmBuffer instanceof Int16Array ? pcmBuffer : new Int16Array(pcmBuffer);
+  const out = new Float32Array(view.length);
+  for (let i = 0; i < view.length; i += 1) {
+    out[i] = view[i] / (view[i] < 0 ? 0x8000 : 0x7fff);
+  }
+  return out;
+}
+
+function packInfoForLanguage(lang) {
+  if (lang === 'auto') return TINYLID_PACK;
+  return TINYASR_PACKS[lang] || null;
+}
+
+export function createTinyAsrWasmClient({
+  assetBase = getDefaultAssetBase(),
+  workerFactory = () => new globalThis.Worker('/tinyasr/worker.js', { type: 'module' }),
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  cacheApi = null,
+  languageRegistry = defaultLanguageRegistry,
+  decodeAudio = defaultDecodeAudio,
+} = {}) {
+  const normalizedBase = normalizeAssetBase(assetBase);
+  let workerInstance = null;
+  let workerReadyPromise = null;
+  let nextReqId = 1;
+  const pendingRequests = new Map();
+
+  function supportedCodes() {
+    const enabled = getEnabledLanguages(languageRegistry).map((l) => l.code);
+    const out = [];
+    if (enabled.includes('auto')) out.push('auto');
+    for (const code of Object.keys(TINYASR_PACKS)) {
+      if (enabled.includes(code)) out.push(code);
+    }
+    return out;
+  }
+
+  function isLanguageSupportedAndEnabled(code) {
+    if (!code || !TINYASR_PACKS[code]) return false;
+    const entry = findLanguageEntry(languageRegistry, code);
+    return Boolean(entry && entry.enabled);
+  }
+
+  async function getCache() {
+    if (cacheApi) return cacheApi;
+    return openDefaultCache();
+  }
+
+  function packUrl(lang) {
+    const pack = packInfoForLanguage(lang);
+    return pack ? `${normalizedBase}${pack.file}` : null;
+  }
+
+  function describe() {
+    return {
+      id: 'tinyasr-wasm',
+      name: 'TinyASR (In-Browser WASM)',
+      family: 'tinyasr',
+      status: 'ready',
+      available: true,
+      supports_file: true,
+      supports_realtime: true,
+      realtime_mode: 'native-streaming',
+      languages: supportedCodes(),
+      loaded: Boolean(workerInstance),
+      heavy: false,
+      threads: isCrossOriginIsolated() ? 'multi' : 'single',
+      asset_base: normalizedBase,
+    };
+  }
+
+  async function checkPackCached(lang) {
+    const url = packUrl(lang);
+    if (!url) return false;
+    const cache = await getCache();
+    if (!cache) return false;
+    const match = await cache.match(url);
+    return Boolean(match);
+  }
+
+  async function readCachedPack(lang) {
+    const url = packUrl(lang);
+    if (!url) return null;
+    const cache = await getCache();
+    if (!cache) return null;
+    const match = await cache.match(url);
+    if (!match) return null;
+    return match.arrayBuffer();
+  }
+
+  async function ensurePack(lang, onProgress) {
+    const pack = packInfoForLanguage(lang);
+    if (!pack) {
+      throw new TinyAsrError(
+        `No TinyASR model pack is configured for language "${lang}".`,
+        { errorCode: 'UNSUPPORTED_LANGUAGE' }
+      );
+    }
+    if (lang !== 'auto' && !isLanguageSupportedAndEnabled(lang)) {
+      throw new TinyAsrError(
+        `Language "${lang}" is not enabled in this OmniASR configuration.`,
+        { errorCode: 'UNSUPPORTED_LANGUAGE' }
+      );
+    }
+
+    const url = `${normalizedBase}${pack.file}`;
+    const existing = await readCachedPack(lang);
+    if (existing) {
+      if (onProgress) {
+        onProgress({
+          file: pack.file,
+          language: lang,
+          loaded: existing.byteLength,
+          total: existing.byteLength,
+          percent: 100,
+          cached: true,
+        });
+      }
+      return existing;
+    }
+
+    const response = await fetchImpl(url);
+    if (!response || !response.ok) {
+      throw new TinyAsrError(
+        `Failed to download TinyASR pack ${pack.file} from ${url} (HTTP ${response?.status ?? 'ERR'}).`,
+        { errorCode: 'PACK_DOWNLOAD_FAILED' }
+      );
+    }
+
+    const totalHeader = response.headers?.get?.('content-length');
+    const total = totalHeader ? Number(totalHeader) : Math.round(pack.mb * 1024 * 1024);
+
+    let resultBytes;
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let loaded = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        if (onProgress) {
+          onProgress({
+            file: pack.file,
+            language: lang,
+            loaded,
+            total,
+            percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0,
+            cached: false,
+          });
+        }
+      }
+
+      const merged = new Uint8Array(loaded);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      resultBytes = merged.buffer;
+    } else {
+      resultBytes = await response.arrayBuffer();
+      if (onProgress) {
+        onProgress({
+          file: pack.file,
+          language: lang,
+          loaded: resultBytes.byteLength,
+          total: resultBytes.byteLength,
+          percent: 100,
+          cached: false,
+        });
+      }
+    }
+
+    const cache = await getCache();
+    if (cache) {
+      try {
+        const ResponseCtor = globalThis.Response;
+        const entry =
+          typeof ResponseCtor === 'function'
+            ? new ResponseCtor(resultBytes.slice(0), {
+                headers: { 'Content-Type': 'application/octet-stream' },
+              })
+            : { arrayBuffer: async () => resultBytes.slice(0) };
+        await cache.put(url, entry);
+      } catch {
+        // Ignore cache quota failures; caller still receives bytes in memory.
+      }
+    }
+
+    return resultBytes;
+  }
+
+  function handleWorkerMessage(event) {
+    const msg = event?.data || {};
+    const { requestId, type } = msg;
+    if (!requestId || !pendingRequests.has(requestId)) return;
+
+    const pending = pendingRequests.get(requestId);
+    pendingRequests.delete(requestId);
+    if (type === 'error') {
+      pending.reject(
+        new TinyAsrError(msg.message || 'TinyASR worker error', {
+          errorCode: msg.error_code || 'WASM_RUNTIME_ERROR',
+          details: msg,
+        })
+      );
+      return;
+    }
+    pending.resolve(msg);
+  }
+
+  function requestWorker(payload, timeoutMs = 120000) {
+    const requestId = `req_${nextReqId++}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(requestId);
+        reject(
+          new TinyAsrError('TinyASR worker request timed out.', {
+            errorCode: 'WASM_TIMEOUT',
+          })
+        );
+      }, timeoutMs);
+
+      pendingRequests.set(requestId, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+
+      workerInstance.postMessage({ ...payload, requestId });
+    });
+  }
+
+  async function ensureWorkerReady() {
+    if (workerReadyPromise) return workerReadyPromise;
+    workerInstance = workerFactory();
+    workerInstance.addEventListener('message', handleWorkerMessage);
+    workerReadyPromise = requestWorker({
+      type: 'init',
+      assetBase: normalizedBase,
+      threaded: isCrossOriginIsolated(),
+    });
+    return workerReadyPromise;
+  }
+
+  function buildUnsupportedChoiceResult(detectedLanguage) {
+    const entry = findLanguageEntry(languageRegistry, detectedLanguage);
+    const label = entry ? `${entry.nativeLabel} (${entry.label})` : String(detectedLanguage || 'unknown');
+    return {
+      status: 'needs_language_choice',
+      detectedLanguage,
+      message: `Detected language "${label}" is not available for in-browser TinyASR. Please choose a supported language explicitly or connect a remote worker.`,
+    };
+  }
+
+  function buildNeedsDownloadResult(detectedLanguage) {
+    const pack = TINYASR_PACKS[detectedLanguage];
+    const entry = findLanguageEntry(languageRegistry, detectedLanguage);
+    const label = entry ? `${entry.nativeLabel} (${entry.label})` : detectedLanguage;
+    return {
+      status: 'needs_download',
+      detectedLanguage,
+      pack,
+      message: `Detected ${label}. Download the ${pack.file} pack (~${pack.mb} MB) to transcribe in your browser.`,
+    };
+  }
+
+  async function transcribeFile(
+    file,
+    { language = 'auto', itn = true, autoDownload = false } = {},
+    onProgress
+  ) {
+    if (!file) {
+      throw new TinyAsrError('No audio file provided.', { errorCode: 'EMPTY_AUDIO' });
+    }
+    if (file.size > MAX_BROWSER_FILE_BYTES) {
+      throw new TinyAsrError(
+        `File exceeds the ${MAX_BROWSER_FILE_BYTES / (1024 * 1024)} MB in-browser TinyASR limit. Connect a remote worker for larger files (up to 95 MB).`,
+        { errorCode: 'FILE_TOO_LARGE' }
+      );
+    }
+
+    const decoded = await decodeAudio(file);
+    let targetLanguage = language;
+
+    if (targetLanguage === 'auto') {
+      const lidCached = await checkPackCached('auto');
+      if (!lidCached && !autoDownload) {
+        return {
+          status: 'needs_download',
+          detectedLanguage: 'auto',
+          pack: TINYLID_PACK,
+          message: `Auto-detect requires downloading ${TINYLID_PACK.file} (~${TINYLID_PACK.mb} MB), or choose a language manually.`,
+        };
+      }
+      const lidBytes = lidCached
+        ? await readCachedPack('auto')
+        : await ensurePack('auto', onProgress);
+
+      await ensureWorkerReady();
+      const lidResp = await requestWorker({
+        type: 'detect_language',
+        samples: decoded.samples,
+        lidBytes,
+        sampleRate: 16000,
+      });
+
+      const detected = lidResp.detectedLanguage;
+      if (!isLanguageSupportedAndEnabled(detected)) {
+        return buildUnsupportedChoiceResult(detected);
+      }
+
+      const detectedCached = await checkPackCached(detected);
+      if (!detectedCached && !autoDownload) {
+        return buildNeedsDownloadResult(detected);
+      }
+      targetLanguage = detected;
+    } else {
+      if (!isLanguageSupportedAndEnabled(targetLanguage)) {
+        return buildUnsupportedChoiceResult(targetLanguage);
+      }
+      const cached = await checkPackCached(targetLanguage);
+      if (!cached && !autoDownload) {
+        return buildNeedsDownloadResult(targetLanguage);
+      }
+    }
+
+    const packBytes = (await checkPackCached(targetLanguage))
+      ? await readCachedPack(targetLanguage)
+      : await ensurePack(targetLanguage, onProgress);
+
+    await ensureWorkerReady();
+    const startMs = Date.now();
+    const resp = await requestWorker({
+      type: 'transcribe',
+      samples: decoded.samples,
+      language: targetLanguage,
+      packBytes,
+      sampleRate: 16000,
+      itn,
+    });
+
+    return {
+      status: 'completed',
+      engine: 'tinyasr-wasm',
+      language_requested: language,
+      language_detected: resp.language_detected || targetLanguage,
+      text: resp.text || '',
+      segments: resp.segments || [],
+      duration_sec: resp.duration_sec ?? decoded.durationSec,
+      processing_sec: Number(((Date.now() - startMs) / 1000).toFixed(2)),
+    };
+  }
+
+  async function startStream({
+    language = 'auto',
+    itn = true,
+    onReady,
+    onPartial,
+    onFinal,
+    onLanguageDetected,
+    onNeedsDownload,
+    onNeedsLanguageChoice,
+    onError,
+    onDone,
+  } = {}) {
+    let streamStarted = false;
+    let closed = false;
+    let detecting = false;
+    let lidBuffer = [];
+    let lidSampleCount = 0;
+
+    const streamListener = (event) => {
+      const msg = event?.data || {};
+      if (msg.requestId) return;
+      if (msg.type === 'partial' && onPartial) onPartial(msg);
+      else if (msg.type === 'final' && onFinal) onFinal(msg);
+      else if (msg.type === 'error' && onError) onError(msg);
+      else if (msg.type === 'done' && onDone) onDone(msg);
+    };
+
+    async function launchForLanguage(targetLang, flushChunks = []) {
+      const packBytes = await readCachedPack(targetLang);
+      if (!packBytes) {
+        const prompt = buildNeedsDownloadResult(targetLang);
+        if (onNeedsDownload) onNeedsDownload(prompt);
+        return prompt;
+      }
+
+      await ensureWorkerReady();
+      workerInstance.addEventListener('message', streamListener);
+      const readyMsg = await requestWorker({
+        type: 'stream_start',
+        language: targetLang,
+        packBytes,
+        sampleRate: 16000,
+        itn,
+      });
+      streamStarted = true;
+      if (onReady) onReady(readyMsg);
+
+      for (const chunk of flushChunks) {
+        workerInstance.postMessage({ type: 'stream_chunk', pcm: chunk });
+      }
+      return { status: 'started', language: targetLang };
+    }
+
+    if (language === 'auto') {
+      const lidCached = await checkPackCached('auto');
+      if (!lidCached) {
+        const prompt = {
+          status: 'needs_download',
+          detectedLanguage: 'auto',
+          pack: TINYLID_PACK,
+          message: `Auto-detect requires ${TINYLID_PACK.file} (~${TINYLID_PACK.mb} MB). Download it or pick a language manually.`,
+        };
+        if (onNeedsDownload) onNeedsDownload(prompt);
+        return { sendPcm: () => false, stop: () => {}, close: () => {}, status: prompt.status };
+      }
+      if (onReady) {
+        onReady({ realtime_mode: 'native-streaming', detecting: true });
+      }
+    } else {
+      if (!isLanguageSupportedAndEnabled(language)) {
+        const prompt = buildUnsupportedChoiceResult(language);
+        if (onNeedsLanguageChoice) onNeedsLanguageChoice(prompt);
+        return { sendPcm: () => false, stop: () => {}, close: () => {}, status: prompt.status };
+      }
+      const cached = await checkPackCached(language);
+      if (!cached) {
+        const prompt = buildNeedsDownloadResult(language);
+        if (onNeedsDownload) onNeedsDownload(prompt);
+        return { sendPcm: () => false, stop: () => {}, close: () => {}, status: prompt.status };
+      }
+      await launchForLanguage(language);
+    }
+
+    async function runLidAndStart() {
+      detecting = true;
+      try {
+        const totalBytes = lidBuffer.reduce((acc, buf) => acc + buf.byteLength, 0);
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const buf of lidBuffer) {
+          merged.set(new Uint8Array(buf), offset);
+          offset += buf.byteLength;
+        }
+        const floatSamples = int16ToFloat32(merged.buffer);
+        const lidBytes = await readCachedPack('auto');
+        await ensureWorkerReady();
+        const lidResp = await requestWorker({
+          type: 'detect_language',
+          samples: floatSamples,
+          lidBytes,
+          sampleRate: 16000,
+        });
+        if (closed) return;
+
+        const detected = lidResp.detectedLanguage;
+        if (!isLanguageSupportedAndEnabled(detected)) {
+          const prompt = buildUnsupportedChoiceResult(detected);
+          if (onNeedsLanguageChoice) onNeedsLanguageChoice(prompt);
+          return;
+        }
+        if (onLanguageDetected) onLanguageDetected(detected);
+        const bufferedChunks = lidBuffer;
+        lidBuffer = [];
+        await launchForLanguage(detected, bufferedChunks);
+      } catch (err) {
+        if (onError) {
+          onError({
+            error_code: err?.errorCode || 'LID_FAILED',
+            message: err?.message || 'Language detection failed.',
+          });
+        }
+      } finally {
+        detecting = false;
+      }
+    }
+
+    return {
+      sendPcm(pcmBuffer) {
+        if (closed) return false;
+        if (streamStarted && workerInstance) {
+          workerInstance.postMessage({ type: 'stream_chunk', pcm: pcmBuffer });
+          return true;
+        }
+        if (language === 'auto' && !detecting) {
+          lidBuffer.push(pcmBuffer);
+          lidSampleCount += pcmBuffer.byteLength / 2;
+          if (lidSampleCount >= LID_BUFFER_SAMPLES) {
+            void runLidAndStart();
+          }
+          return true;
+        }
+        return false;
+      },
+      async stop() {
+        if (closed) return;
+        if (streamStarted && workerInstance) {
+          try {
+            await requestWorker({ type: 'stream_stop' }, 10000);
+          } catch {
+            // Ignore shutdown errors cleanly.
+          }
+        }
+        if (onDone) onDone({ type: 'done' });
+      },
+      close() {
+        closed = true;
+        if (workerInstance) {
+          workerInstance.removeEventListener('message', streamListener);
+        }
+      },
+    };
+  }
+
+  function dispose() {
+    if (workerInstance) {
+      workerInstance.terminate();
+      workerInstance = null;
+      workerReadyPromise = null;
+    }
+    pendingRequests.clear();
+  }
+
+  return {
+    describe,
+    checkPackCached,
+    ensurePack,
+    transcribeFile,
+    startStream,
+    dispose,
+  };
+}

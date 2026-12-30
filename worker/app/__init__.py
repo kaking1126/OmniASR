@@ -1,0 +1,1 @@
+"""OmniASR FastAPI worker package."""

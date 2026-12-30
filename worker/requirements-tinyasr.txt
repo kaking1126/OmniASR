@@ -1,0 +1,2 @@
+# Optional native TinyASR Python bindings (Linux x86-64 / macOS arm64 only)
+tinyasr; sys_platform != "win32"

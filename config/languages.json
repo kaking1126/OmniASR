@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "languages": [
+    {
+      "code": "auto",
+      "label": "Auto-detect",
+      "nativeLabel": "自動偵測 / Auto",
+      "enabled": true,
+      "aliases": []
+    },
+    {
+      "code": "zh",
+      "label": "Putonghua (Mandarin)",
+      "nativeLabel": "普通话",
+      "enabled": true,
+      "aliases": ["cmn", "zh-CN", "zh-Hans", "mandarin"]
+    },
+    {
+      "code": "yue",
+      "label": "Cantonese",
+      "nativeLabel": "廣東話 / 粵語",
+      "enabled": true,
+      "aliases": ["zh-HK", "zh-yue", "cantonese"]
+    },
+    {
+      "code": "en",
+      "label": "English",
+      "nativeLabel": "English",
+      "enabled": true,
+      "aliases": ["en-US", "en-GB"]
+    },
+    {
+      "code": "ja",
+      "label": "Japanese",
+      "nativeLabel": "日本語",
+      "enabled": false,
+      "aliases": ["ja-JP"]
+    },
+    {
+      "code": "ko",
+      "label": "Korean",
+      "nativeLabel": "한국어",
+      "enabled": false,
+      "aliases": ["ko-KR"]
+    }
+  ]
+}

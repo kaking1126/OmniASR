@@ -1,0 +1,17 @@
+# Local HTTPS proxy for air-gapped LAN access.
+# Set LAN_HOST to your server IP or internal hostname (e.g. LAN_HOST=192.168.1.50)
+# before running: docker compose --profile lan-tls up -d
+# Trust Caddy's generated root CA on client browsers:
+#   docker cp omniasr-caddy:/data/caddy/pki/authorities/local/root.crt ./omniasr-local-ca.crt
+
+{$LAN_HOST::443} {
+	tls internal
+
+	header {
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Embedder-Policy "credentialless"
+		Cross-Origin-Resource-Policy "cross-origin"
+	}
+
+	reverse_proxy omniasr-worker:8000
+}

@@ -1,0 +1,96 @@
+version: 1
+default_engine: funasr-sensevoice
+max_loaded_heavy_models: 1
+max_concurrent_ws: 1
+
+engines:
+  - id: funasr-sensevoice
+    type: funasr-sensevoice
+    name: FunASR SenseVoiceSmall
+    family: funasr
+    enabled: true
+    heavy: true
+    device: auto
+    model: iic/SenseVoiceSmall
+    model_dir: null
+    languages: [auto, zh, yue, en]
+    preload: false
+    options:
+      vad_model: fsmn-vad
+      partial_interval_sec: 0.6
+
+  - id: funasr-paraformer-native
+    type: funasr-paraformer-native
+    name: FunASR Paraformer (Native Streaming)
+    family: funasr
+    enabled: true
+    heavy: true
+    device: auto
+    model: paraformer-zh-streaming
+    model_dir: null
+    languages: [zh]
+    preload: false
+    options:
+      chunk_size: [0, 10, 5]
+      encoder_chunk_look_back: 4
+      decoder_chunk_look_back: 1
+      offline_model: null
+      vad_model: null
+      punc_model: null
+
+  - id: funasr-paraformer-ws
+    type: funasr-paraformer-ws
+    name: FunASR Paraformer (Docker WS Proxy)
+    family: funasr
+    enabled: true
+    heavy: false
+    ws_url: ws://localhost:10095
+    languages: [zh]
+    preload: false
+    options:
+      mode: 2pass
+      chunk_size: [5, 10, 5]
+      chunk_interval: 10
+      ssl_verify: true
+
+  - id: faster-whisper
+    type: faster-whisper
+    name: Faster-Whisper
+    family: whisper
+    enabled: true
+    heavy: true
+    device: auto
+    model_size: large-v3-turbo
+    model_dir: null
+    languages: [auto, zh, yue, en]
+    preload: false
+    options:
+      compute_type: auto
+      partial_interval_sec: 0.8
+
+  - id: tinyasr-python
+    type: tinyasr-python
+    name: TinyASR (Python Native)
+    family: tinyasr
+    enabled: true
+    heavy: false
+    device: cpu
+    model_dir: ./models/tinyasr
+    languages: [auto, zh, yue, en]
+    preload: false
+    options: {}
+
+  - id: openai-compat
+    type: openai-compat
+    name: Custom / OpenAI-Compatible HTTP
+    family: custom
+    enabled: false
+    heavy: false
+    base_url: http://localhost:8001
+    api_key_env: OPENAI_COMPAT_API_KEY
+    model: whisper-1
+    languages: [auto, zh, yue, en]
+    preload: false
+    options:
+      timeout_sec: 60
+      partial_interval_sec: 1.0

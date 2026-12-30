@@ -1,0 +1,166 @@
+# OmniASR
+
+Multilingual, pluggable speech-to-text (ASR) web application featuring an always-on \$0 browser demo (Firebase Hosting + **TinyASR WASM**) and a unified Python FastAPI worker supporting **FunASR** (`SenseVoiceSmall`, `Paraformer` native streaming & Docker WS proxy), **Faster-Whisper**, **TinyASR** (Python native on Linux/macOS), and **OpenAI-compatible** HTTP endpoints.
+
+Zero paid cloud speech APIs are used anywhere in this repository.
+
+## Architecture
+
+- **Frontend (`frontend/`):** React 19 + Vite 6 SPA served statically on Firebase Hosting (or directly by the FastAPI worker in offline mode). Uses `AudioWorklet` 16 kHz Int16 PCM capture with `ScriptProcessorNode` fallback.
+- **Shared Language Registry (`config/languages.json`):** Single source of truth consumed by both the UI and worker (`auto`, `zh` Putonghua, `yue` Cantonese, `en` English enabled by default; `ja` and `ko` pre-listed as disabled).
+- **Worker (`worker/`):** Unified FastAPI contract:
+  - `GET /api/health`
+  - `GET /api/capabilities`
+  - `POST /api/transcribe` (async job submit -> `202 Accepted`, `<= 95 MB` default cap)
+  - `GET /api/transcribe/{job_id}` (polling, avoids Cloudflare 100 s timeout)
+  - `WS /ws/realtime` (low-latency `native-streaming`, `2pass`, or `vad-chunked` PCM streaming)
+- All HTTP responses (including `401`/`413`/`422`/`500` errors) emit CORS headers and `Cross-Origin-Resource-Policy: cross-origin` so pages isolated with `COOP: same-origin` / `COEP: credentialless` can talk to remote Colab tunnels.
+
+## Quick Start
+
+### Browser Demo (Local Dev)
+
+```bash
+npm --prefix frontend install
+npm --prefix frontend run dev
+```
+
+For production build + tests:
+
+```bash
+npm --prefix frontend test -- --run
+npm --prefix frontend run build
+```
+
+TinyASR WASM packs are configured via `VITE_TINYASR_ASSET_BASE` (default `/tinyasr/`). For online demos, point it to a CORS-enabled CDN such as `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main`. See [frontend/public/tinyasr/README.md](frontend/public/tinyasr/README.md) for staging the Apache-2.0 `.wasm` loader and `.tzf.gz` packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-es-it-pt.tzf.gz`, `tinylid.bin.gz`).
+
+### Local Worker (Windows / Linux)
+
+```powershell
+# Windows (automatically skips tinyasr wheel)
+.\scripts\start_offline.ps1 -InstallExtras opencc
+```
+
+```bash
+# Linux
+./scripts/start_offline.sh --install-extras opencc
+```
+
+Run worker unit and contract tests:
+
+```bash
+worker/.venv/Scripts/pytest worker/tests -v   # Windows
+worker/.venv/bin/pytest worker/tests -v       # Linux / macOS
+```
+
+## Firebase Hosting Deploy
+
+`firebase.json` serves `frontend/dist` with:
+- SPA fallback rewrite (`** -> /index.html`)
+- `Cross-Origin-Opener-Policy: same-origin`
+- `Cross-Origin-Embedder-Policy: credentialless`
+- Immutable caching on `/assets/**` and `/tinyasr/*.wasm`
+
+Deploy steps (no billing card required):
+
+1. Copy `.firebaserc.example` to `.firebaserc` and replace `your-firebase-project-id`.
+2. Build the frontend: `npm --prefix frontend run build`.
+3. Deploy: `firebase deploy --only hosting`.
+
+## Colab GPU Demo
+
+Use [notebooks/colab_asr_worker.ipynb](notebooks/colab_asr_worker.ipynb) to run heavy GPU engines (`FunASR SenseVoiceSmall`, `Paraformer` native streaming, `Faster-Whisper large-v3-turbo`) on Colab credits:
+
+1. Open `notebooks/colab_asr_worker.ipynb` in Google Colab and select a GPU runtime (`T4` or better).
+2. Set `REPO_URL` (or upload the repo to `/content/OmniASR`) and toggle `INSTALL_FUNASR`, `INSTALL_WHISPER`, `INSTALL_TINYASR`, `INSTALL_OPENCC`.
+3. Keep `WHISPER_MODEL_SIZE = "large-v3-turbo"` (or `large-v3`) if you need native Cantonese (`yue`).
+4. Run Cells 1–5. Cell 5 installs `cloudflared`, opens a Quick Tunnel, and prints the `https://*.trycloudflare.com` URL and optional `WORKER_API_TOKEN`.
+5. In the OmniASR web UI, open **Server Settings**, paste the URL and token (stored in `sessionStorage` only), and click **Test & Connect**.
+6. Run Cell 6 when finished to stop `cloudflared` and `uvicorn`.
+
+## Adding a New Language
+
+1. Add or enable the BCP-47 entry in [config/languages.json](config/languages.json):
+   ```json
+   {
+     "code": "fr",
+     "label": "French",
+     "nativeLabel": "Français",
+     "enabled": true,
+     "aliases": ["fr-FR"]
+   }
+   ```
+2. Add the canonical language code to each supporting engine's `languages` list in `config/engines.yaml` (copied from [config/engines.example.yaml](config/engines.example.yaml)) and adapter capability metadata.
+3. For TinyASR, download the matching `.tzf.gz` pack and register it in `frontend/src/engines/tinyasrWasm.js` and `scripts/download_models.py`.
+4. No React component code changes are required — `LanguageSelect` updates dynamically from `config/languages.json` intersected with active engine capabilities.
+
+## Adding a New Engine Adapter
+
+1. Create a subclass of `BaseASREngine` in `worker/app/adapters/` implementing:
+   - `describe() -> EngineCapability`
+   - `load()` / `unload()`
+   - `transcribe_file(audio_f32, language, itn) -> TranscriptionResult`
+   - `create_stream_session(language, itn) -> StreamSession`
+2. Register its factory key in `default_adapter_factories()` in `worker/app/registry.py`.
+3. Add a corresponding entry in `config/engines.example.yaml` (set `heavy: true` for GPU/VRAM-intensive models so LRU eviction protects VRAM).
+4. Add mocked contract tests under `worker/tests/`.
+
+If an engine needs zero Python code and exposes `/v1/audio/transcriptions`, enable the existing `openai-compat` entry in `engines.yaml` instead.
+
+## Air-Gapped Linux + LAN TLS Production Rollout
+
+### 1. Stage Models (Online Machine, Once)
+
+Preview exact artifacts without ML packages installed:
+
+```bash
+python scripts/download_models.py \
+  --engines funasr-sensevoice,funasr-paraformer-native,faster-whisper,tinyasr \
+  --languages zh,yue,en \
+  --output ./deploy/offline/models \
+  --include-tinyasr-wasm \
+  --dry-run
+```
+
+Run without `--dry-run` (after installing the optional requirements matching the engines you selected) to download `iic/SenseVoiceSmall`, `fsmn-vad`, `paraformer-zh-streaming`, Faster-Whisper `large-v3-turbo`, TinyASR packs (`zh.tzf.gz`, `yue.tzf.gz`, `en-es-it-pt.tzf.gz`, `tinylid.bin.gz`), and stage/document the Apache-2.0 TinyASR WASM files. Copy any staged `tinyasr.js` / `tinyasr.wasm` / packs into `frontend/public/tinyasr/` if serving TinyASR WASM offline.
+
+### 2. Build & Transfer Docker Image
+
+```bash
+docker build -f worker/Dockerfile \
+  --build-arg INSTALL_FUNASR=true \
+  --build-arg INSTALL_WHISPER=true \
+  --build-arg INSTALL_TINYASR=true \
+  --build-arg INSTALL_OPENCC=true \
+  -t omniasr-worker:offline .
+
+docker save omniasr-worker:offline | gzip > omniasr-worker-offline.tar.gz
+```
+
+Transfer `omniasr-worker-offline.tar.gz`, `deploy/offline/`, and `./models/` to the air-gapped Linux host and run `docker load -i omniasr-worker-offline.tar.gz`.
+
+### 3. Run Offline (`localhost` Only)
+
+```bash
+cd deploy/offline
+docker compose up -d
+```
+
+The container mounts `./models:/models:ro`, sets `OFFLINE_MODE=true`, `HF_HUB_OFFLINE=1`, `MODELSCOPE_OFFLINE=1`, and serves the built UI at `http://localhost:8000` with zero outbound network calls.
+
+### 4. Run Offline on LAN with Local TLS (LAN TLS)
+
+Modern browsers block `getUserMedia()` (microphone) and `SharedArrayBuffer` (multi-threaded WASM) on plain `http://<lan-ip>`. Enable the bundled `caddy:2` profile using `tls internal` + COOP/COEP headers:
+
+```bash
+cd deploy/offline
+LAN_HOST=192.168.1.50 docker compose --profile lan-tls up -d
+```
+
+Export Caddy's local root CA and trust it on client devices/browsers:
+
+```bash
+docker cp omniasr-caddy:/data/caddy/pki/authorities/local/root.crt ./omniasr-local-ca.crt
+```
+
+Open `https://192.168.1.50` from LAN clients to use microphone streaming and multi-threaded TinyASR WASM offline.

@@ -1,0 +1,36 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+dist/
+.vite/
+
+# Models & large artifacts
+models/
+*.tzf.gz
+*.bin.gz
+*.onnx
+*.pt
+*.pth
+*.bin
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.firebaserc
+firebase-debug.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

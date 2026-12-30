@@ -1,0 +1,63 @@
+services:
+  omniasr-worker:
+    build:
+      context: ../..
+      dockerfile: worker/Dockerfile
+      args:
+        INSTALL_FUNASR: ${INSTALL_FUNASR:-false}
+        INSTALL_WHISPER: ${INSTALL_WHISPER:-false}
+        INSTALL_TINYASR: ${INSTALL_TINYASR:-false}
+        INSTALL_OPENCC: ${INSTALL_OPENCC:-false}
+        VITE_TINYASR_ASSET_BASE: ${VITE_TINYASR_ASSET_BASE:-/tinyasr/}
+    image: omniasr-worker:offline
+    container_name: omniasr-worker
+    restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      OFFLINE_MODE: "true"
+      HF_HUB_OFFLINE: "1"
+      MODELSCOPE_OFFLINE: "1"
+      MODELS_DIR: /models
+      SERVE_FRONTEND_DIST: /app/frontend/dist
+      LANGUAGES_PATH: /app/config/languages.json
+      ENGINES_PATH: ${ENGINES_PATH:-/app/config/engines.example.yaml}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-95}
+      MAX_LOADED_HEAVY_MODELS: ${MAX_LOADED_HEAVY_MODELS:-1}
+      MAX_CONCURRENT_WS: ${MAX_CONCURRENT_WS:-1}
+      WORKER_API_TOKEN: ${WORKER_API_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # Optional local HTTPS reverse proxy for LAN IP access:
+  #   docker compose --profile lan-tls up -d
+  # Required for getUserMedia() microphone capture and SharedArrayBuffer
+  # (multi-threaded TinyASR WASM) on non-localhost LAN URLs.
+  caddy:
+    image: caddy:2
+    container_name: omniasr-caddy
+    profiles:
+      - lan-tls
+    restart: unless-stopped
+    depends_on:
+      omniasr-worker:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LAN_HOST: ${LAN_HOST:-:443}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
