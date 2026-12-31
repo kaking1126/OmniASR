@@ -101,7 +101,7 @@ describe('tinyasrWasm client', () => {
   });
 
   it('returns needs_download when auto mode detects a supported but uncached pack (Review Focus #4)', async () => {
-    const cache = makeFakeCache(['/tinyasr/tinylid.bin.gz']);
+    const cache = makeFakeCache(['/tinyasr/tinylid.bin.gz', '/tinyasr/silero_vad.onnx.gz']);
     const fetchImpl = vi.fn();
     const worker = makeFakeWorker((msg, emit) => {
       if (msg.type === 'init') emit({ type: 'ready', requestId: msg.requestId, threaded: false });
@@ -133,7 +133,7 @@ describe('tinyasrWasm client', () => {
   });
 
   it('returns needs_language_choice when auto mode detects disabled or unsupported language (Review Focus #4)', async () => {
-    const cache = makeFakeCache(['/tinyasr/tinylid.bin.gz']);
+    const cache = makeFakeCache(['/tinyasr/tinylid.bin.gz', '/tinyasr/silero_vad.onnx.gz']);
     const fetchImpl = vi.fn();
     const worker = makeFakeWorker((msg, emit) => {
       if (msg.type === 'init') emit({ type: 'ready', requestId: msg.requestId, threaded: false });

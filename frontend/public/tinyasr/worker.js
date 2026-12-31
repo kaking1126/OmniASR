@@ -10,6 +10,7 @@ let wasmBase = '/tinyasr/';
 let threaded = false;
 let runtime = null;
 let activeStream = null;
+let messageQueue = Promise.resolve();
 let loadedLanguage = null;
 
 function normalizeBase(url) {
@@ -72,7 +73,11 @@ async function ensureRuntime(requestId) {
   }
 }
 
-self.onmessage = async (event) => {
+self.onmessage = (event) => {
+  messageQueue = messageQueue.then(() => handleMessage(event)).catch(() => {});
+};
+
+async function handleMessage(event) {
   const msg = event.data || {};
   const { type, requestId } = msg;
 
@@ -106,13 +111,48 @@ self.onmessage = async (event) => {
       }
       const detected = await mod.detectLanguage(msg.samples, {
         lidBytes: msg.lidBytes,
+        vadBytes: msg.vadBytes,
         candidates: msg.candidates || 'zh,yue,en',
+        minSpeechSec: msg.minSpeechSec || 0,
+        yueBias: msg.yueBias || 1.0,
         sampleRate: msg.sampleRate || 16000,
       });
+      const info = typeof detected === 'string' ? { lang: detected, p: detected ? 1 : 0 } : detected;
       self.postMessage({
         type: 'language_detected',
         requestId,
-        detectedLanguage: detected,
+        detectedLanguage: info.lang || '',
+        probability: info.p || 0,
+        probs: info.probs || {},
+        speechSec: info.speechSec ?? 0,
+      });
+      return;
+    }
+
+    if (type === 'stream_replay') {
+      // Auto-detect switched language: drop the old session, replay the audio so far into a new one.
+      if (activeStream && typeof activeStream.close === 'function') {
+        await activeStream.close();
+      }
+      activeStream = await mod.createStream({
+        language: msg.language,
+        packBytes: msg.packBytes,
+        vadBytes: msg.vadBytes,
+        sampleRate: msg.sampleRate || 16000,
+        itn: msg.itn !== false,
+      });
+      loadedLanguage = msg.language;
+      self.postMessage({ type: 'reset', language: loadedLanguage });
+      for (const chunk of msg.chunks || []) {
+        const events = await activeStream.push(chunk);
+        for (const ev of events || []) self.postMessage(ev);
+      }
+      self.postMessage({
+        type: 'stream_ready',
+        requestId,
+        language: loadedLanguage,
+        realtime_mode: 'native-streaming',
+        threaded,
       });
       return;
     }

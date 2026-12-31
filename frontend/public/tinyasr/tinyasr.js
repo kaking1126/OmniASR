@@ -12,6 +12,8 @@ let initPromise = null;
 let cachedVadBytes = null;
 let lidHandle = 0;
 let lidByteLength = 0;
+let lidVadSet = false;
+let lidLangs = [];
 const loadedModels = new Map(); // language key -> { ptr, lang, allLangs }
 
 const encoder = new TextEncoder();
@@ -234,9 +236,21 @@ export async function loadModel(packBytes, { language = 'en', vadBytes = null } 
   return entry;
 }
 
+/**
+ * Spoken language ID over speech-only audio (Silero VAD via tinylid_set_vad).
+ * Returns { lang, p, probs, speechSec }. lang is '' when there is not enough speech.
+ * yueBias multiplies the Cantonese probability before the argmax (zh/yue are acoustically
+ * close and tinylid tends to lean to zh on short, code-switched Cantonese).
+ */
 export async function detectLanguage(
   samples,
-  { lidBytes, candidates = 'zh,yue,en' } = {}
+  {
+    lidBytes,
+    vadBytes = null,
+    candidates = 'zh,yue,en',
+    minSpeechSec = 0,
+    yueBias = 1.0,
+  } = {}
 ) {
   await init();
   if (!lidBytes && !lidHandle) {
@@ -258,39 +272,94 @@ export async function detectLanguage(
         throw new Error('tinylid_load failed: invalid tinylid model.');
       }
       lidByteLength = raw.length;
+      lidVadSet = false;
+      lidLangs = [];
+      const n = exportsObj.tinylid_num_languages(lidHandle);
+      for (let i = 0; i < n; i += 1) {
+        lidLangs.push(readCStr(exportsObj.tinylid_language(lidHandle, i)));
+      }
+    }
+  }
+
+  if (!lidVadSet && (vadBytes || cachedVadBytes)) {
+    const vadRaw = vadBytes ? await gunzipIfNeeded(vadBytes) : cachedVadBytes;
+    if (!cachedVadBytes) cachedVadBytes = vadRaw;
+    const vp = exportsObj.tinylid_alloc(vadRaw.length);
+    mem().set(vadRaw, vp);
+    try {
+      lidVadSet = exportsObj.tinylid_set_vad(lidHandle, vp, vadRaw.length) === 0;
+    } finally {
+      exportsObj.tinylid_dealloc(vp, vadRaw.length);
     }
   }
 
   const floatData = pcmToFloat32(samples);
+  const nLangs = lidLangs.length;
+  const audioByteLen = Math.max(1, floatData.length) * 4;
+  const audioPtr = exportsObj.tinylid_alloc(audioByteLen);
+  const speechPtr = exportsObj.tinylid_alloc(audioByteLen);
+  const probsPtr = exportsObj.tinylid_alloc(nLangs * 4);
+  const outPtr = exportsObj.tinylid_alloc(nLangs * 4);
   const candBuf = encoder.encode(`${candidates}\0`);
   const candPtr = exportsObj.tinylid_alloc(candBuf.length);
-  const langOutPtr = exportsObj.tinylid_alloc(64);
-  const probPtr = exportsObj.tinylid_alloc(4);
-  const audioByteLen = floatData.length * 4;
-  const audioPtr = exportsObj.tinylid_alloc(audioByteLen);
 
   try {
-    mem().set(candBuf, candPtr);
-    mem().fill(0, langOutPtr, langOutPtr + 64);
     new Float32Array(exportsObj.memory.buffer, audioPtr, floatData.length).set(floatData);
-    const rc = exportsObj.tinylid_detect(
-      lidHandle,
-      audioPtr,
-      floatData.length,
-      candPtr,
-      langOutPtr,
-      64,
-      probPtr
-    );
-    if (rc === 1) {
-      return baseLang(readCStr(langOutPtr));
+
+    // Speech only (music / noise / silence removed), as recommended by tinylid.h.
+    let speechLen = floatData.length;
+    let inputPtr = audioPtr;
+    if (lidVadSet) {
+      const written = Number(
+        exportsObj.tinylid_speech(lidHandle, audioPtr, floatData.length, speechPtr)
+      );
+      if (written >= 0) {
+        speechLen = written;
+        inputPtr = speechPtr;
+      }
     }
-    return '';
+    const speechSec = speechLen / 16000;
+    if (speechLen < 8000 || speechSec < minSpeechSec) {
+      return { lang: '', p: 0, probs: {}, speechSec };
+    }
+
+    const usedLen = Math.min(speechLen, 16000 * 30);
+    const rc = exportsObj.tinylid_predict(lidHandle, inputPtr, usedLen, 16000, 0, probsPtr);
+    if (rc !== 0) {
+      return { lang: '', p: 0, probs: {}, speechSec };
+    }
+    mem().set(candBuf, candPtr);
+    exportsObj.tinylid_restrict(lidHandle, probsPtr, candPtr, outPtr);
+    const restricted = new Float32Array(exportsObj.memory.buffer, outPtr, nLangs).slice();
+
+    const wanted = candidates.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
+    const probs = {};
+    let total = 0;
+    for (let i = 0; i < nLangs; i += 1) {
+      const code = baseLang(lidLangs[i]);
+      if (!wanted.includes(code)) continue;
+      let value = restricted[i];
+      if (code === 'yue') value *= yueBias;
+      probs[code] = (probs[code] || 0) + value;
+      total += value;
+    }
+    let best = '';
+    let bestP = 0;
+    for (const [code, value] of Object.entries(probs)) {
+      const norm = total > 0 ? value / total : 0;
+      probs[code] = Number(norm.toFixed(4));
+      if (norm > bestP) {
+        bestP = norm;
+        best = code;
+      }
+    }
+    return { lang: best, p: bestP, probs, speechSec };
   } finally {
-    exportsObj.tinylid_dealloc(candPtr, candBuf.length);
-    exportsObj.tinylid_dealloc(langOutPtr, 64);
-    exportsObj.tinylid_dealloc(probPtr, 4);
     exportsObj.tinylid_dealloc(audioPtr, audioByteLen);
+    exportsObj.tinylid_dealloc(speechPtr, audioByteLen);
+    exportsObj.tinylid_dealloc(probsPtr, nLangs * 4);
+    exportsObj.tinylid_dealloc(outPtr, nLangs * 4);
+    exportsObj.tinylid_dealloc(candPtr, candBuf.length);
   }
 }
 

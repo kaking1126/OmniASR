@@ -17,6 +17,39 @@ export const MAX_BROWSER_DURATION_SEC = 600;
 const LID_BUFFER_SAMPLES = 16000 * 2; // ~2 seconds at 16 kHz
 const CACHE_NAME = 'omniasr-tinyasr-v1';
 
+// Staged real-time auto-detect (mirrors the upstream tinyasr demo): run tinylid once
+// [seconds of SPEECH heard, minimum probability] is reached; later stages hear more and can
+// correct an early wrong guess, replaying the audio so far into the right model.
+export const LID_STAGES = [
+  [1, 0.85],
+  [2, 0.72],
+  [3, 0.62],
+  [5, 0.55],
+  [8, 0.5],
+  [12, 0.45],
+];
+const LID_RECHECK_SAMPLES = 8000; // re-run LID at most every 0.5 s of new audio
+const MAX_HISTORY_SAMPLES = 16000 * 30; // tinylid only uses the first 30 s
+// zh and yue sound alike; tinylid leans to zh on short or code-switched Cantonese.
+export const YUE_BIAS = 1.35;
+const LAST_LANG_KEY = 'omniasr.tinyasr.lastLang';
+
+function loadLastLang() {
+  try {
+    return globalThis.localStorage?.getItem(LAST_LANG_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastLang(lang) {
+  try {
+    globalThis.localStorage?.setItem(LAST_LANG_KEY, lang);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export class TinyAsrError extends Error {
   constructor(message, { errorCode = 'TINYASR_ERROR', details = null } = {}) {
     super(message);
@@ -130,7 +163,7 @@ function packInfoForLanguage(lang) {
 export function createTinyAsrWasmClient({
   assetBase = getDefaultAssetBase(),
   wasmBase = getDefaultWasmBase(),
-  workerFactory = () => new globalThis.Worker('/tinyasr/worker.js?v=2', { type: 'module' }),
+  workerFactory = () => new globalThis.Worker('/tinyasr/worker.js?v=3', { type: 'module' }),
   fetchImpl = (...args) => globalThis.fetch(...args),
   cacheApi = null,
   languageRegistry = defaultLanguageRegistry,
@@ -424,11 +457,17 @@ export function createTinyAsrWasmClient({
         ? await readCachedPack('auto')
         : await ensurePack('auto', onProgress);
 
+      const vadForLid = (await checkPackCached('vad'))
+        ? await readCachedPack('vad')
+        : await ensurePack('vad', onProgress);
       await ensureWorkerReady();
       const lidResp = await requestWorker({
         type: 'detect_language',
         samples: decoded.samples,
         lidBytes,
+        vadBytes: vadForLid,
+        yueBias: YUE_BIAS,
+        candidates: supportedCodes().filter((c) => c !== 'auto').join(','),
         sampleRate: 16000,
       });
 
@@ -495,21 +534,57 @@ export function createTinyAsrWasmClient({
     onNeedsLanguageChoice,
     onError,
     onDone,
+    onReset,
   } = {}) {
     let streamStarted = false;
     let closed = false;
-    let detecting = false;
-    let lidBuffer = [];
-    let lidSampleCount = 0;
+    let lidBusy = false;
+    let replaying = false;
+    let currentLang = null;
+    let confirmed = false;
+    let stage = 0;
+    let lastLidAt = -Infinity;
+    let totalSamples = 0;
+    let historySamples = 0;
+    const history = []; // Int16 PCM chunks (for LID + replay on language switch)
+    const pending = []; // chunks that arrive while a session is being (re)started
 
     const streamListener = (event) => {
       const msg = event?.data || {};
       if (msg.requestId) return;
       if (msg.type === 'partial' && onPartial) onPartial(msg);
       else if (msg.type === 'final' && onFinal) onFinal(msg);
+      else if (msg.type === 'reset' && onReset) onReset(msg);
       else if (msg.type === 'error' && onError) onError(msg);
       else if (msg.type === 'done' && onDone) onDone(msg);
     };
+
+    async function getVadBytes() {
+      return (await checkPackCached('vad')) ? readCachedPack('vad') : ensurePack('vad');
+    }
+
+    function mergeHistory(chunks) {
+      const parts = chunks.map((c) => int16ToFloat32(c));
+      const total = parts.reduce((acc, p) => acc + p.length, 0);
+      const out = new Float32Array(total);
+      let offset = 0;
+      for (const p of parts) {
+        out.set(p, offset);
+        offset += p.length;
+      }
+      return out;
+    }
+
+    function flushPending() {
+      replaying = false;
+      if (streamStarted && workerInstance) {
+        while (pending.length) {
+          workerInstance.postMessage({ type: 'stream_chunk', pcm: pending.shift() });
+        }
+      } else {
+        pending.length = 0;
+      }
+    }
 
     async function launchForLanguage(targetLang, flushChunks = []) {
       const packBytes = await readCachedPack(targetLang);
@@ -519,9 +594,7 @@ export function createTinyAsrWasmClient({
         return prompt;
       }
 
-      const vadBytes = (await checkPackCached('vad'))
-        ? await readCachedPack('vad')
-        : await ensurePack('vad');
+      const vadBytes = await getVadBytes();
 
       await ensureWorkerReady();
       workerInstance.addEventListener('message', streamListener);
@@ -554,6 +627,18 @@ export function createTinyAsrWasmClient({
         if (onNeedsDownload) onNeedsDownload(prompt);
         return { sendPcm: () => false, stop: () => {}, close: () => {}, status: prompt.status };
       }
+      // Start immediately in the last confirmed language (if its pack is cached) so text appears
+      // right away; tinylid then confirms or switches it as more speech is heard.
+      const startLang = loadLastLang();
+      if (
+        startLang &&
+        isLanguageSupportedAndEnabled(startLang) &&
+        (await checkPackCached(startLang))
+      ) {
+        currentLang = startLang;
+        await launchForLanguage(startLang);
+        if (onLanguageDetected) onLanguageDetected(startLang);
+      }
       if (onReady) {
         onReady({ realtime_mode: 'native-streaming', detecting: true });
       }
@@ -572,37 +657,79 @@ export function createTinyAsrWasmClient({
       await launchForLanguage(language);
     }
 
-    async function runLidAndStart() {
-      detecting = true;
+    async function runLidCheck({ final = false } = {}) {
+      if (lidBusy || closed) return;
+      if (!final && stage >= LID_STAGES.length) return;
+      lidBusy = true;
+      lastLidAt = totalSamples;
+      const [needSec, minP] = final ? [0.5, 0.34] : LID_STAGES[stage];
       try {
-        const totalBytes = lidBuffer.reduce((acc, buf) => acc + buf.byteLength, 0);
-        const merged = new Uint8Array(totalBytes);
-        let offset = 0;
-        for (const buf of lidBuffer) {
-          merged.set(new Uint8Array(buf), offset);
-          offset += buf.byteLength;
-        }
-        const floatSamples = int16ToFloat32(merged.buffer);
-        const lidBytes = await readCachedPack('auto');
+        const samples = mergeHistory(history);
+        const [lidBytes, vadBytes] = await Promise.all([readCachedPack('auto'), getVadBytes()]);
         await ensureWorkerReady();
-        const lidResp = await requestWorker({
+        const resp = await requestWorker({
           type: 'detect_language',
-          samples: floatSamples,
+          samples,
           lidBytes,
+          vadBytes,
+          minSpeechSec: needSec,
+          yueBias: YUE_BIAS,
+          candidates: supportedCodes().filter((c) => c !== 'auto').join(','),
           sampleRate: 16000,
         });
         if (closed) return;
+        const detected = resp.detectedLanguage;
+        if (!detected || (resp.speechSec ?? 0) < needSec) return; // not enough speech yet
+        if (!final) stage += 1;
 
-        const detected = lidResp.detectedLanguage;
+        const p = resp.probability ?? 0;
+        const lastStage = stage >= LID_STAGES.length;
+        const sure = p >= minP || (lastStage && !streamStarted && p >= 0.34);
+        if (!sure) return;
+
         if (!isLanguageSupportedAndEnabled(detected)) {
-          const prompt = buildUnsupportedChoiceResult(detected);
-          if (onNeedsLanguageChoice) onNeedsLanguageChoice(prompt);
+          if (!streamStarted && onNeedsLanguageChoice) {
+            onNeedsLanguageChoice(buildUnsupportedChoiceResult(detected));
+          }
           return;
         }
+        if (detected === currentLang) {
+          confirmed = true;
+          saveLastLang(detected);
+          if (onLanguageDetected) onLanguageDetected(detected);
+          return;
+        }
+        // A confirmed language only moves on a clearly surer answer (no zh/yue flip-flop).
+        if (confirmed && p < 0.8) return;
+        if (!(await checkPackCached(detected))) {
+          if (onNeedsDownload) onNeedsDownload(buildNeedsDownloadResult(detected));
+          return;
+        }
+
+        currentLang = detected;
+        confirmed = true;
+        saveLastLang(detected);
         if (onLanguageDetected) onLanguageDetected(detected);
-        const bufferedChunks = lidBuffer;
-        lidBuffer = [];
-        await launchForLanguage(detected, bufferedChunks);
+
+        replaying = true;
+        const snapshot = history.slice();
+        if (!streamStarted) {
+          await launchForLanguage(detected, snapshot);
+        } else {
+          const packBytes = await readCachedPack(detected);
+          await requestWorker(
+            {
+              type: 'stream_replay',
+              language: detected,
+              packBytes,
+              vadBytes,
+              chunks: snapshot,
+              sampleRate: 16000,
+              itn,
+            },
+            120000
+          );
+        }
       } catch (err) {
         if (onError) {
           onError({
@@ -611,29 +738,50 @@ export function createTinyAsrWasmClient({
           });
         }
       } finally {
-        detecting = false;
+        lidBusy = false;
+        flushPending();
       }
     }
 
     return {
       sendPcm(pcmBuffer) {
         if (closed) return false;
+        if (language === 'auto') {
+          const n = pcmBuffer.byteLength / 2;
+          history.push(pcmBuffer);
+          historySamples += n;
+          totalSamples += n;
+          while (historySamples > MAX_HISTORY_SAMPLES && history.length > 1) {
+            historySamples -= history.shift().byteLength / 2;
+          }
+          if (
+            !lidBusy &&
+            stage < LID_STAGES.length &&
+            totalSamples >= LID_STAGES[stage][0] * 16000 &&
+            totalSamples - lastLidAt >= LID_RECHECK_SAMPLES
+          ) {
+            void runLidCheck();
+          }
+        }
+        if (replaying) {
+          pending.push(pcmBuffer);
+          return true;
+        }
         if (streamStarted && workerInstance) {
           workerInstance.postMessage({ type: 'stream_chunk', pcm: pcmBuffer });
           return true;
         }
-        if (language === 'auto' && !detecting) {
-          lidBuffer.push(pcmBuffer);
-          lidSampleCount += pcmBuffer.byteLength / 2;
-          if (lidSampleCount >= LID_BUFFER_SAMPLES) {
-            void runLidAndStart();
-          }
-          return true;
-        }
-        return false;
+        return language === 'auto';
       },
       async stop() {
         if (closed) return;
+        if (language === 'auto' && !streamStarted && history.length) {
+          // Short utterance stopped before a sure verdict: one last check over all speech.
+          for (let i = 0; i < 100 && lidBusy; i += 1) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          await runLidCheck({ final: true });
+        }
         if (streamStarted && workerInstance) {
           try {
             await requestWorker({ type: 'stream_stop' }, 10000);

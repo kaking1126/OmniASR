@@ -171,11 +171,22 @@ export default function RealtimeTranscription({
       source.connect(analyser);
       setAnalyserNode(analyser);
 
+      let sessionSegStart = 0;
+      setSegments((prev) => {
+        sessionSegStart = prev.length;
+        return prev;
+      });
+
       const session = await onStartStream({
         engine: engine.id,
         language,
         itn,
         script,
+        onReset: () => {
+          // Auto-detect switched language: the replayed session re-emits this recording's text.
+          setSegments((prev) => prev.slice(0, sessionSegStart));
+          setPartialText('');
+        },
         onReady: (msg) => {
           setStatusText(
             msg?.detecting
