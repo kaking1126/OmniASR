@@ -75,14 +75,37 @@ Deploy steps (no billing card required):
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kaking1126/OmniASR/blob/main/notebooks/colab_asr_worker.ipynb)
 
-Use [notebooks/colab_asr_worker.ipynb](notebooks/colab_asr_worker.ipynb) to run heavy GPU engines (`FunASR SenseVoiceSmall`, `Paraformer` native streaming, `Faster-Whisper large-v3-turbo`) on Colab credits:
+Use [notebooks/colab_asr_worker.ipynb](notebooks/colab_asr_worker.ipynb) to run heavy GPU engines (`FunASR SenseVoiceSmall`, `Paraformer` native streaming, `Faster-Whisper large-v3-turbo`) on Colab credits (card-free):
 
 1. Click **Open In Colab** above (or open `notebooks/colab_asr_worker.ipynb` in Google Colab) and select a GPU runtime (`T4` or better).
 2. `REPO_URL` defaults to `https://github.com/kaking1126/OmniASR.git` (`main`). Toggle `INSTALL_FUNASR`, `INSTALL_WHISPER`, `INSTALL_TINYASR`, `INSTALL_OPENCC`.
-3. Keep `WHISPER_MODEL_SIZE = "large-v3-turbo"` (or `large-v3`) if you need native Cantonese (`yue`).
-4. Run Cells 1–5. Cell 5 installs `cloudflared`, opens a Quick Tunnel, and prints the `https://*.trycloudflare.com` URL and optional `WORKER_API_TOKEN`.
-5. In the OmniASR web UI, open **Server Settings**, paste the URL and token (stored in `sessionStorage` only), and click **Test & Connect**.
-6. Run Cell 6 when finished to stop `cloudflared` and `uvicorn`.
+3. Keep `WHISPER_MODEL_SIZE = "large-v3-turbo"` (or `large-v3`) for native Cantonese (`yue`). `MAX_LOADED_HEAVY_MODELS` defaults to `2` on GPU (auto-clamped to `1` on CPU) for fast switching.
+4. Optionally enable `USE_GOOGLE_DRIVE_CACHE = True` to persist downloaded weights (~3.5 GB) under Google Drive for ~20 s repeat startups.
+5. `CORS_ORIGINS` defaults to `https://omniasr-demo-kaking.web.app,http://localhost:5173`. Run Cells 1–5; Cell 5 starts a `cloudflared` Quick Tunnel and prints a `1-Click UI Link` (`?worker=<tunnel_url>`, without the token) plus the `WORKER_API_TOKEN` to paste separately into **Server Settings** (`sessionStorage` only).
+6. Run Cell 6 when finished and disconnect the runtime so Colab credits are not consumed idly.
+
+## Local PC Backup Tunnel
+
+Run the same FastAPI worker on your own PC (Windows or Linux/macOS) with zero Colab quota limits and expose it via Cloudflare Tunnel:
+
+```powershell
+# Windows (Quick Tunnel; skips tinyasr wheel automatically)
+.\scripts\start_demo_tunnel.ps1 -InstallExtras funasr,whisper,opencc
+
+# Optional fixed Cloudflare Named Tunnel
+$env:CLOUDFLARE_TUNNEL_TOKEN = "<token>"
+.\scripts\start_demo_tunnel.ps1 -PublicUrl "https://asr-demo.yourdomain.com"
+```
+
+```bash
+# Linux / macOS (Quick Tunnel)
+./scripts/start_demo_tunnel.sh --install-extras funasr,whisper,opencc
+
+# Optional fixed Cloudflare Named Tunnel
+CLOUDFLARE_TUNNEL_TOKEN="<token>" ./scripts/start_demo_tunnel.sh --public-url "https://asr-demo.yourdomain.com"
+```
+
+Both scripts require `cloudflared` (`winget install --id Cloudflare.cloudflared` on Windows), lock `CORS_ORIGINS` to `https://omniasr-demo-kaking.web.app,http://localhost:5173`, generate a random `WORKER_API_TOKEN` per run, enable 20 s WebSocket keepalives, and stop both processes cleanly on `Ctrl+C`.
 
 ## Adding a New Language
 

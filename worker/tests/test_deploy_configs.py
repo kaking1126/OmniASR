@@ -82,15 +82,26 @@ def test_colab_notebook_is_valid_nbformat_v4_with_no_gcp_speech_calls() -> None:
         "INSTALL_TINYASR",
         "INSTALL_OPENCC",
         'WHISPER_MODEL_SIZE = "large-v3-turbo"',
+        "USE_GOOGLE_DRIVE_CACHE",
+        "omniasr-demo-kaking.web.app",
+        "MAX_LOADED_HEAVY_MODELS = 2",
+        "effective_max_heavy",
+        "ctranslate2",
         "requirements-core.txt",
         "WORKER_API_TOKEN",
         "engines.yaml",
         "uvicorn app.main:app --host 127.0.0.1 --port 8000",
-        "/api/health",
+        "--ws-ping-interval 20",
         "cloudflared",
         "trycloudflare.com",
+        "?worker=",
     ):
         assert required in joined_code, f"Colab notebook missing required marker: {required}"
+
+    # Token must never be embedded in the printable ?worker= URL
+    for line in joined_code.splitlines():
+        if "?worker=" in line:
+            assert "WORKER_API_TOKEN" not in line and "token=" not in line
 
     forbidden_markers = (
         "google.cloud.speech",
@@ -220,9 +231,43 @@ def test_dockerfile_multistage_and_offline_scripts_exist() -> None:
         "Quick Start",
         "Firebase Hosting",
         "Colab",
+        "Local PC Backup Tunnel",
         "Adding a New Language",
         "Adding a New Engine Adapter",
         "Air-Gapped Linux",
         "LAN TLS",
     ):
         assert section in readme_text, f"README.md missing section: {section}"
+
+
+def test_demo_tunnel_backup_scripts_security_and_line_endings() -> None:
+    ps1_path = REPO_ROOT / "scripts" / "start_demo_tunnel.ps1"
+    sh_path = REPO_ROOT / "scripts" / "start_demo_tunnel.sh"
+    assert ps1_path.is_file(), "scripts/start_demo_tunnel.ps1 is missing"
+    assert sh_path.is_file(), "scripts/start_demo_tunnel.sh is missing"
+
+    ps1_text = ps1_path.read_text(encoding="utf-8")
+    for required in (
+        "omniasr-demo-kaking.web.app",
+        "CLOUDFLARE_TUNNEL_TOKEN",
+        "WORKER_API_TOKEN",
+        "--ws-ping-interval",
+        "trycloudflare.com",
+        "?worker=",
+        "tinyasr",
+        "Skipping",
+    ):
+        assert required in ps1_text, f"start_demo_tunnel.ps1 missing: {required}"
+
+    sh_bytes = sh_path.read_bytes()
+    assert b"\r\n" not in sh_bytes, "scripts/start_demo_tunnel.sh must use LF line endings"
+    sh_text = sh_bytes.decode("utf-8")
+    for required in (
+        "omniasr-demo-kaking.web.app",
+        "CLOUDFLARE_TUNNEL_TOKEN",
+        "WORKER_API_TOKEN",
+        "--ws-ping-interval 20",
+        "trycloudflare.com",
+        "?worker=",
+    ):
+        assert required in sh_text, f"start_demo_tunnel.sh missing: {required}"
