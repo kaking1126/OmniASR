@@ -158,6 +158,7 @@ describe('remoteWorker client', () => {
       itn: true,
       script: 'raw',
       onReady: (e) => events.push(['ready', e]),
+      onLoading: (e) => events.push(['loading', e]),
       onPartial: (e) => events.push(['partial', e]),
       onFinal: (e) => events.push(['final', e]),
       onDone: (e) => events.push(['done', e]),
@@ -174,8 +175,12 @@ describe('remoteWorker client', () => {
       format: 'pcm_s16le',
       itn: true,
       script: 'raw',
+      supports_loading: true,
     });
 
+    capturedWs.emit('message', {
+      data: JSON.stringify({ type: 'loading', engine: 'funasr-paraformer-native', message: 'Loading…' }),
+    });
     capturedWs.emit('message', {
       data: JSON.stringify({ type: 'ready', engine: 'funasr-paraformer-native', realtime_mode: 'native-streaming' }),
     });
@@ -187,8 +192,8 @@ describe('remoteWorker client', () => {
     });
     capturedWs.emit('close', { code: 1006, reason: 'lost' });
 
-    expect(events.map((e) => e[0])).toEqual(['ready', 'partial', 'final', 'close']);
-    expect(events[3][1].unexpected).toBe(true);
+    expect(events.map((e) => e[0])).toEqual(['loading', 'ready', 'partial', 'final', 'close']);
+    expect(events[4][1].unexpected).toBe(true);
 
     stream.close();
   });
