@@ -277,7 +277,8 @@ class EngineRegistry:
         max_ws = max(1, int(self.settings.max_concurrent_ws))
         if self._active_ws >= max_ws:
             raise EngineBusyError(
-                f"Maximum concurrent WebSocket sessions ({max_ws}) reached."
+                f"Maximum concurrent WebSocket sessions ({max_ws}) reached. "
+                "Stop the active session or wait for model download/loading to finish."
             )
         self._active_ws += 1
         try:

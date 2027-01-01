@@ -479,6 +479,17 @@ def create_app(
 
                 session = None
                 try:
+                    if not eng.loaded and start.get("supports_loading"):
+                        await websocket.send_json(
+                            {
+                                "type": "loading",
+                                "engine": engine_id,
+                                "message": (
+                                    f"Loading '{eng.config.name}' weights "
+                                    "(first run downloads model files and may take 1–4 min)…"
+                                ),
+                            }
+                        )
                     async with registry.acquire_engine_lock(engine_id) as loaded_engine:
                         session = await loaded_engine.create_stream_session(
                             canonical_lang, itn

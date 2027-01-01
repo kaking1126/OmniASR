@@ -130,6 +130,16 @@ export default function RealtimeTranscription({
     void stopRecording({ sendStop: false });
   }, []);
 
+  const prevEngineIdRef = useRef(engine?.id);
+  useEffect(() => {
+    if (prevEngineIdRef.current !== engine?.id) {
+      prevEngineIdRef.current = engine?.id;
+      if (sessionRef.current || recording) {
+        void stopRecording({ sendStop: true });
+      }
+    }
+  }, [engine?.id]);
+
   const startRecording = async () => {
     if (!engine) return;
     setError('');
@@ -192,6 +202,11 @@ export default function RealtimeTranscription({
             msg?.detecting
               ? 'Listening · Detecting language…'
               : `Listening · ${msg?.realtime_mode || engine.realtime_mode || 'streaming'}`
+          );
+        },
+        onLoading: (msg) => {
+          setStatusText(
+            msg?.message || 'Loading model weights… (first run may take 1–4 min)'
           );
         },
         onLanguageDetected: (lang) => {

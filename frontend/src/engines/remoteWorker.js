@@ -174,6 +174,7 @@ export function createRemoteWorkerClient({
     script = 'raw',
     sampleRate = 16000,
     onReady,
+    onLoading,
     onPartial,
     onFinal,
     onError,
@@ -196,6 +197,7 @@ export function createRemoteWorkerClient({
           format: 'pcm_s16le',
           itn: Boolean(itn),
           script,
+          supports_loading: true,
         })
       );
     };
@@ -214,6 +216,8 @@ export function createRemoteWorkerClient({
 
       if (msg.type === 'ready') {
         if (onReady) onReady(msg);
+      } else if (msg.type === 'loading') {
+        if (onLoading) onLoading(msg);
       } else if (msg.type === 'partial') {
         if (onPartial) onPartial(msg);
       } else if (msg.type === 'final') {
